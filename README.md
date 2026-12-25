@@ -10,14 +10,26 @@ A macOS menu bar app that shows how much of each AI coding plan's usage you have
 
 Usage refreshes every 5 minutes, and again when you open the panel if the data is more than a minute old. Each provider has its own refresh button, and **Refresh All** (⌘R) refreshes every provider.
 
-## Build and run
+## Install
+
+```sh
+./install.sh
+```
+
+This builds the app, copies it to `/Applications/UsageWidget.app`, and adds a launch agent at `~/Library/LaunchAgents/dev.local.usagewidget.plist`. The agent starts the app at login and restarts it if it crashes. **Quit Usage** in the panel keeps it closed until your next login. Run `./install.sh` again after you change the code.
+
+To remove the app and the launch agent:
+
+```sh
+./install.sh --uninstall
+```
+
+## Build without installing
 
 ```sh
 ./build.sh
 open build/UsageWidget.app
 ```
-
-To keep it, move `build/UsageWidget.app` to `/Applications`. To start it at login, add it in System Settings → General → Login Items.
 
 To render the panel to `panel-light.png` and `panel-dark.png` without opening the menu bar, run:
 
