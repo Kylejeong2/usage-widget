@@ -4,7 +4,8 @@ import Foundation
 final class UsageStore: ObservableObject {
     static let shared = UsageStore()
 
-    @Published private(set) var states: [Provider: ProviderState] = Dictionary(uniqueKeysWithValues: Provider.allCases.map { ($0, .loading) })
+    @Published private(set) var enabledProviders: [Provider]
+    @Published private(set) var states: [Provider: ProviderState] = [:]
     @Published private(set) var updatedAt: [Provider: Date] = [:]
     @Published private(set) var refreshErrors: [Provider: String] = [:]
     @Published private(set) var refreshing: Set<Provider> = []
@@ -14,6 +15,8 @@ final class UsageStore: ObservableObject {
     var isRefreshingAny: Bool { !refreshing.isEmpty }
 
     private init() {
+        let saved = UserDefaults.standard.stringArray(forKey: "enabledProviders") ?? []
+        enabledProviders = Provider.allCases.filter { saved.contains($0.rawValue) }
         GrokClient.shared.onSignInClosed = { [weak self] in self?.refresh(.grok) }
         refreshAll()
         timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
@@ -21,21 +24,33 @@ final class UsageStore: ObservableObject {
         }
     }
 
+    func setEnabled(_ enabled: Bool, for provider: Provider) {
+        enabledProviders = Provider.allCases.filter { $0 == provider ? enabled : enabledProviders.contains($0) }
+        UserDefaults.standard.set(enabledProviders.map(\.rawValue), forKey: "enabledProviders")
+        if enabled {
+            refresh(provider)
+        } else {
+            states[provider] = nil
+            updatedAt[provider] = nil
+            refreshErrors[provider] = nil
+        }
+    }
+
     func refreshStale() {
-        for provider in Provider.allCases {
+        for provider in enabledProviders {
             guard let updated = updatedAt[provider], Date().timeIntervalSince(updated) > 60 else { continue }
             refresh(provider)
         }
     }
 
     func refreshAll() {
-        Provider.allCases.forEach(refresh)
+        enabledProviders.forEach(refresh)
     }
 
     func refresh(_ provider: Provider) {
-        guard refreshing.insert(provider).inserted else { return }
+        guard enabledProviders.contains(provider), refreshing.insert(provider).inserted else { return }
         Task {
-            await load(provider)
+            if enabledProviders.contains(provider) { await load(provider) }
             refreshing.remove(provider)
         }
     }
@@ -51,10 +66,12 @@ final class UsageStore: ObservableObject {
             case .codex: try await CodexClient.fetch()
             case .grok: try await GrokClient.shared.fetch()
             }
+            guard enabledProviders.contains(provider) else { return }
             states[provider] = .loaded(note: note, windows: windows)
             updatedAt[provider] = Date()
             refreshErrors[provider] = nil
         } catch {
+            guard enabledProviders.contains(provider) else { return }
             let usageError = error as? UsageError
             let message = usageError?.message ?? error.localizedDescription
             if case .loaded = states[provider], usageError?.signIn != true {

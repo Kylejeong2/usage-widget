@@ -7,7 +7,7 @@ struct UsagePanel: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(Provider.allCases) { provider in
+                ForEach(store.enabledProviders) { provider in
                     ProviderSection(provider: provider, store: store, now: context.date)
                         .padding(.horizontal, 14)
                         .padding(.top, 10)
@@ -15,7 +15,16 @@ struct UsagePanel: View {
                     Separator()
                 }
                 VStack(spacing: 0) {
-                    MenuRow(title: "Refresh All", shortcut: "⌘R", isEnabled: !store.isRefreshingAny) { store.refreshAll() }
+                    Menu(store.enabledProviders.isEmpty ? "Choose Providers" : "Providers") {
+                        ForEach(Provider.allCases) { provider in
+                            Toggle(provider.displayName, isOn: Binding(
+                                get: { store.enabledProviders.contains(provider) },
+                                set: { store.setEnabled($0, for: provider) }
+                            ))
+                        }
+                    }
+                    .padding(6)
+                    MenuRow(title: "Refresh All", shortcut: "⌘R", isEnabled: !store.enabledProviders.isEmpty && !store.isRefreshingAny) { store.refreshAll() }
                         .keyboardShortcut("r")
                     MenuRow(title: "Quit Usage", shortcut: "⌘Q") { NSApp.terminate(nil) }
                         .keyboardShortcut("q")
