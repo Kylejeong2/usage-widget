@@ -1,145 +1,73 @@
 # Usage Widget
 
-A macOS menu bar app that shows how much usage you have left on Claude, ChatGPT Codex, and Grok. Click the gauge icon in the menu bar to see each limit, how much of it is left, and when it resets.
+See how much Claude, ChatGPT Codex, or Grok usage you have left and when each limit resets. Usage Widget runs in the macOS menu bar. You can use any combination of the three services.
 
-## Requirements
+## Try it locally
 
-- macOS 14 or later
-- A Swift 5.9 or later toolchain, from Xcode or the Xcode Command Line Tools (`xcode-select --install`)
-- For Claude: Claude Code, signed in (`claude`)
-- For Codex: the Codex CLI, signed in (`codex login`)
-- For Grok: a grok.com account. You sign in inside the app.
+You need macOS 14 or later and Swift 5.9 or later. If you don't have Xcode or the Command Line Tools, run `xcode-select --install` first.
 
-## Install
-
-From the repository root, run:
-
-```sh
-./install.sh
-```
-
-The script does four things:
-
-1. Stops any running copy of the app.
-2. Builds a release version with `build.sh`.
-3. Copies the app to `/Applications/UsageWidget.app`.
-4. Writes a launch agent to `~/Library/LaunchAgents/dev.local.usagewidget.plist` and loads it, which starts the app.
-
-The gauge icon appears in the menu bar a few seconds later. To show Grok usage, click **Sign In…** under Grok and sign in to grok.com in the window that opens. When you close the window, the app refreshes Grok.
-
-## How the app stays running
-
-The launch agent keeps the app running in the background:
-
-| Event | What happens |
-| --- | --- |
-| You log in | The app starts. |
-| The app crashes or is force-quit | launchd starts it again within about 10 seconds. |
-| You click **Quit Usage** (⌘Q) | The app stays closed until your next login. |
-
-The app has no Dock icon or app menu. It lives only in the menu bar.
-
-To start the app again after you quit it, without logging out:
-
-```sh
-launchctl kickstart gui/$(id -u)/dev.local.usagewidget
-```
-
-To check whether launchd is running the app:
-
-```sh
-launchctl print gui/$(id -u)/dev.local.usagewidget | grep -E "state|pid"
-```
-
-## Update
-
-After you change the code or pull new commits, run the installer again:
-
-```sh
-git pull
-./install.sh
-```
-
-The installer replaces the app in `/Applications` and restarts it. Your Grok sign-in is kept.
-
-## Uninstall
-
-```sh
-./install.sh --uninstall
-```
-
-This stops the app, unloads the launch agent, and deletes both `/Applications/UsageWidget.app` and the launch agent file.
-
-The Grok sign-in and the Grok debug file are kept. To delete them too, run:
-
-```sh
-rm -rf ~/Library/Application\ Support/UsageWidget \
-  ~/Library/WebKit/dev.local.usagewidget \
-  ~/Library/HTTPStorages/dev.local.usagewidget \
-  ~/Library/HTTPStorages/dev.local.usagewidget.binarycookies \
-  ~/Library/Caches/dev.local.usagewidget
-```
-
-## Using the panel
-
-- Each provider shows one row per limit. The bar shows how much is left, so a full bar means the limit is unused.
-- Text turns orange when less than 30% of a limit is left, and red when less than 10% is left. **Used up** means the limit is spent.
-- The refresh icon next to a provider refreshes only that provider. Hover over it to see when it last updated.
-- The open icon opens that provider's usage page in your browser.
-- **Refresh All** (⌘R) refreshes every provider.
-
-The app also refreshes every provider every 5 minutes. When you open the panel, it refreshes each provider whose data is more than a minute old.
-
-## Where the data comes from
-
-| Provider | Endpoint | Login used |
-| --- | --- | --- |
-| Claude | `https://api.anthropic.com/api/oauth/usage` | The Claude Code token in the macOS Keychain item `Claude Code-credentials`, read with `/usr/bin/security` |
-| ChatGPT Codex | `https://chatgpt.com/backend-api/wham/usage` | The Codex token in `~/.codex/auth.json` |
-| Grok | `https://grok.com/rest/rate-limits`, called from a hidden page of `https://grok.com/dashboard` | grok.com cookies stored in the app's own WebKit storage |
-
-The app only reads the Claude and Codex tokens. It never refreshes them or writes them, and it sends each token only to the service it came from. The Claude and Codex endpoints are the ones their own apps use. They aren't documented and can change without notice.
-
-## Troubleshooting
-
-| Symptom | Fix |
-| --- | --- |
-| No gauge icon in the menu bar | Run `launchctl kickstart gui/$(id -u)/dev.local.usagewidget`. If the icon still doesn't appear, run `./install.sh` again. If the menu bar is crowded, the icon can be hidden behind the notch. |
-| Claude or Codex says the token expired | Run `claude` or `codex` once so it refreshes its own token, then click the refresh icon. |
-| macOS asks whether `security` can access the Keychain | Click **Always Allow**. The app reads the Claude Code token through `/usr/bin/security`. |
-| Grok asks you to sign in again | Click **Sign In…** under Grok. Sessions on grok.com expire from time to time. |
-| Grok says "Signed in, but no usage numbers found" | grok.com probably changed its API. The app writes what it received after each Grok refresh to `~/Library/Application Support/UsageWidget/grok-debug.json`. Use that file to update `GrokParser` in `Sources/UsageWidget/GrokClient.swift`. |
-
-To see the app's log messages, run:
-
-```sh
-log stream --process UsageWidget
-```
-
-## Development
-
-To build without installing:
+From the repository root, build and open the app.
 
 ```sh
 ./build.sh
 open build/UsageWidget.app
 ```
 
-`build.sh` runs `swift build -c release`, wraps the binary in `build/UsageWidget.app` with an `Info.plist` that hides the Dock icon, and signs the app ad hoc. If the installed copy is running, quit it first so you don't have two icons.
+Click the gauge in the menu bar, then **Choose Providers**. Select the services you use. The app remembers your choices. To change them later, open **Providers**.
 
-To render the panel with live data to `panel-light.png` and `panel-dark.png` without opening the menu bar, run:
+| Provider | How to sign in | What the widget reads |
+| --- | --- | --- |
+| Claude | Run `claude` and sign in to Claude Code. | The `Claude Code-credentials` Keychain item through `/usr/bin/security`. macOS may ask for permission. |
+| ChatGPT Codex | Run `codex login` and sign in with ChatGPT. | The access token and account ID in `~/.codex/auth.json`. Keychain-only and API key logins are unsupported. |
+| Grok | Click **Sign In…** under Grok. Sign in to grok.com and close the window. | The Grok session in the app's own WebKit storage. |
+
+A full bar means you have the entire allowance left. The widget checks enabled providers every five minutes. Opening the panel refreshes results more than a minute old. Click the circular arrow to refresh one provider or press **⌘R** to refresh all enabled providers.
+
+## Start at login
+
+If you opened the local build, choose **Quit Usage** first. Run the installer from the repository root.
 
 ```sh
-build/UsageWidget.app/Contents/MacOS/UsageWidget --snapshot <dir>
+./install.sh
 ```
 
-The app writes both images to `<dir>` and quits.
+The installer builds the app, copies it to `~/Applications/UsageWidget.app`, and starts it with a per-user launch agent. If your existing launch agent points to `/Applications/UsageWidget.app`, the installer updates that copy in place.
 
-| File | Contents |
-| --- | --- |
-| `UsageWidgetApp.swift` | The app entry point and the menu bar item |
-| `UsagePanel.swift` | The panel UI |
-| `UsageStore.swift` | Per-provider state, refresh scheduling |
-| `ClaudeClient.swift`, `CodexClient.swift`, `GrokClient.swift` | One fetcher per provider |
-| `Models.swift` | Shared types and helpers |
-| `Snapshot.swift` | The `--snapshot` renderer |
+To update, pull the latest changes and run `./install.sh` again. If you upgraded from a version without a provider picker, choose your providers once.
+
+After a crash, macOS restarts the app. **Quit Usage** keeps it closed until your next login. To restart it sooner, run this command.
+
+```sh
+launchctl kickstart "gui/$(id -u)/dev.local.usagewidget"
+```
+
+## Remove the app
+
+```sh
+./install.sh --uninstall
+```
+
+This removes the installed app and `~/Library/LaunchAgents/dev.local.usagewidget.plist`. It leaves your provider choices, Grok session, and CLI logins intact. Older builds may have saved dashboard data in `~/Library/Application Support/UsageWidget/grok-debug.json`. Delete that file if you no longer need it.
+
+## Data access and troubleshooting
+
+Usage Widget is an unofficial client. It checks only the providers you enable. Disabling a provider stops future checks and leaves its login intact.
+
+- Claude and Codex requests go to `api.anthropic.com/api/oauth/usage` and `chatgpt.com/backend-api/wham/usage`, respectively. The widget reads existing tokens. If a token expires, run the corresponding CLI to renew it, then refresh the panel.
+- Grok loads `grok.com/dashboard` in a hidden WebKit view and reads the `get-sand-usage-status` response. For accounts without included usage, it checks `/rest/rate-limits`. If prompted, sign in again inside the widget.
+
+These endpoints can change without notice. If the widget can't read a limit, click the arrow next to the provider to check its dashboard. When reporting a problem, omit tokens, cookies, and raw dashboard responses.
+
+## Development
+
+`./build.sh` packages the Swift release binary as an ad hoc signed app. To render the panel in light and dark mode, quit any running copy and run the following command.
+
+```sh
+build/UsageWidget.app/Contents/MacOS/UsageWidget --snapshot build
+```
+
+The images in `build/panel-light.png` and `build/panel-dark.png` show live data for your enabled providers. Review them before sharing.
+
+## License
+
+[MIT](LICENSE)
