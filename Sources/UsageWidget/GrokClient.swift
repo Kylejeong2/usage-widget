@@ -5,9 +5,9 @@ import WebKit
 final class GrokClient: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     static let shared = GrokClient()
     static let safariUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
-    static let dashboard = URL(string: "https://grok.com/dashboard")!
+    static let dashboard = Provider.grok.dashboardURL
+    private static let planUsagePath = "/get-sand-usage-status"
 
-    private var webView: WKWebView?
     private var navigationContinuation: CheckedContinuation<Void, Never>?
     private var captures: [(url: String, body: String)] = []
     private var signInWindow: NSWindow?
@@ -15,14 +15,19 @@ final class GrokClient: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
 
     private static let interceptor = """
     (() => {
-      const pattern = /rate|limit|usage|quota|billing|subscription|credit/i;
+      if (location.origin !== 'https://grok.com') return;
+      const isUsage = url => {
+        const target = new URL(url, location.href);
+        return target.origin === location.origin &&
+          (target.pathname.endsWith('\(planUsagePath)') || target.pathname === '/rest/rate-limits');
+      };
       const send = (url, body) => { try { window.webkit.messageHandlers.capture.postMessage({ url: String(url), body: String(body).slice(0, 200000) }); } catch (_) {} };
       const originalFetch = window.fetch;
       window.fetch = async function (...args) {
         const response = await originalFetch.apply(this, args);
         try {
           const url = (args[0] && args[0].url) || args[0];
-          if (pattern.test(url)) response.clone().text().then((text) => send(url, text));
+          if (response.ok && isUsage(url)) response.clone().text().then((text) => send(url, text));
         } catch (_) {}
         return response;
       };
@@ -30,13 +35,14 @@ final class GrokClient: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
       XMLHttpRequest.prototype.open = function (method, url, ...rest) { this.__usageURL = url; return open.call(this, method, url, ...rest); };
       const sendXHR = XMLHttpRequest.prototype.send;
       XMLHttpRequest.prototype.send = function (...args) {
-        this.addEventListener('load', () => { if (pattern.test(this.__usageURL)) send(this.__usageURL, this.responseText); });
+        this.addEventListener('load', () => { if (this.status >= 200 && this.status < 300 && isUsage(this.__usageURL)) send(this.__usageURL, this.responseText); });
         return sendXHR.apply(this, args);
       };
     })();
     """
 
     private static let directProbe = """
+    if (location.origin !== 'https://grok.com') return '{}';
     const results = [];
     for (const modelName of ['grok-4', 'grok-3']) {
       for (const requestKind of ['DEFAULT', 'REASONING', 'DEEPSEARCH']) {
@@ -52,7 +58,7 @@ final class GrokClient: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
       }
       if (results.length) break;
     }
-    return JSON.stringify({ results, text: document.body ? document.body.innerText.slice(0, 20000) : '' });
+    return JSON.stringify({ results, needsSignIn: /sign in to continue/i.test(document.body?.innerText ?? '') });
     """
 
     func fetch() async throws -> (String?, [UsageWindow]) {
@@ -64,18 +70,18 @@ final class GrokClient: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 1280, height: 900), configuration: configuration)
         view.customUserAgent = Self.safariUserAgent
         view.navigationDelegate = self
-        webView = view
         defer {
             view.configuration.userContentController.removeAllScriptMessageHandlers()
             view.navigationDelegate = nil
-            webView = nil
+            captures.removeAll()
         }
 
         await withCheckedContinuation { continuation in
             navigationContinuation = continuation
             view.load(URLRequest(url: Self.dashboard))
-            Task { @MainActor in
+            Task { @MainActor [weak view] in
                 try? await Task.sleep(for: .seconds(25))
+                guard let view, view.navigationDelegate === self else { return }
                 self.finishNavigation()
             }
         }
@@ -83,15 +89,20 @@ final class GrokClient: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         if isSignInPage(view.url) {
             throw UsageError(message: "Sign in to grok.com to see usage.", signIn: true)
         }
-        try? await Task.sleep(for: .seconds(4))
+        let planUsage = await waitForPlanUsage(in: view)
+        if let planUsage, let window = GrokParser.planWindow(in: planUsage) {
+            return (nil, [window])
+        }
 
         let probe = (try? await view.callAsyncJavaScript(Self.directProbe, contentWorld: .page)) as? String ?? "{}"
         let probeJSON = (try? JSONSerialization.jsonObject(with: Data(probe.utf8))) as? [String: Any] ?? [:]
-        let pageText = probeJSON["text"] as? String ?? ""
-        writeDebugDump(probe: probeJSON)
 
-        if isSignInPage(view.url) || pageText.localizedCaseInsensitiveContains("sign in to continue") {
+        if isSignInPage(view.url) || probeJSON["needsSignIn"] as? Bool == true {
             throw UsageError(message: "Sign in to grok.com to see usage.", signIn: true)
+        }
+
+        guard planUsage != nil else {
+            throw UsageError(message: "Couldn't read plan usage from the Grok dashboard.")
         }
 
         var windows: [UsageWindow] = []
@@ -142,6 +153,18 @@ final class GrokClient: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    private func waitForPlanUsage(in view: WKWebView) async -> [String: Any]? {
+        for _ in 0..<60 {
+            if let capture = captures.last(where: { $0.url.contains(Self.planUsagePath) }),
+               let json = try? JSONSerialization.jsonObject(with: Data(capture.body.utf8)) as? [String: Any] {
+                return json
+            }
+            if isSignInPage(view.url) { return nil }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        return nil
+    }
+
     private func isSignInPage(_ url: URL?) -> Bool {
         guard let url else { return true }
         let host = url.host() ?? ""
@@ -158,27 +181,22 @@ final class GrokClient: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { finishNavigation() }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let payload = message.body as? [String: Any],
+        guard message.frameInfo.securityOrigin.host == Self.dashboard.host(),
+              let payload = message.body as? [String: Any],
               let url = payload["url"] as? String,
               let body = payload["body"] as? String else { return }
         captures.append((url, body))
     }
-
-    private func writeDebugDump(probe: [String: Any]) {
-        let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appending(path: "UsageWidget")
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let dump: [String: Any] = [
-            "finalURL": webView?.url?.absoluteString ?? "",
-            "probe": probe,
-            "captures": captures.map { ["url": $0.url, "body": String($0.body.prefix(20000))] },
-        ]
-        if let data = try? JSONSerialization.data(withJSONObject: dump, options: [.prettyPrinted]) {
-            try? data.write(to: directory.appending(path: "grok-debug.json"), options: [.atomic])
-        }
-    }
 }
 
 enum GrokParser {
+    static func planWindow(in json: [String: Any]) -> UsageWindow? {
+        guard json["hasNonZeroIncludedLimit"] as? Bool == true,
+              let reset = parseISODate(json["nextResetTimestampUtc"]) else { return nil }
+        let label = parseISODate(json["currentPeriodStart"]).map { windowLabel(seconds: reset.timeIntervalSince($0).rounded()) } ?? "Included usage"
+        return UsageWindow(label: label, usedPercent: number(json["usagePercent"]) ?? 0, resetsAt: reset)
+    }
+
     static func windows(in json: Any, prefix: String?, path: String = "") -> [UsageWindow] {
         if let array = json as? [Any] {
             return array.flatMap { windows(in: $0, prefix: prefix, path: path) }
